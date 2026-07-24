@@ -1,16 +1,99 @@
 # Formatting BCS70 UKDS EUL Data Files
 
-The purpose of this code is to take zipped Stata BCS70 files downloaded from the UK Data Service (End User Licence Version) and to arrange these files in a set of per-sweep folders to make using BCS70 data easier. The code further creates a lookup dictionary of BCS70 variables from the files (in csv and R formats), which can be used to search through the data efficiently - the R format lookup file contains a values label field which can be especially useful to use.
+This project formats BCS70 UKDS downloads into sweep-level folders, organizes metadata, and creates lookup tables for analysis.
 
-To use the code you will need R (https://cran.r-project.org/) and RStudio (https://posit.co/download/rstudio-desktop/) installed. You will only need to use R and RStudio once, so if you are unfamiliar with the programme, you can run the code and then work in Stata.
+The workflow supports both:
+- `.tab` datasets
+- `.dta` datasets
 
-## Instructions
-1. Go to the UKDS and download the individual zipped Stata folders. Keep these folders zipped and place them into the 'Zipped' folder.
-2. Double click the 'BCS70 UKDS.Rproj' file. This will open RStudio and automatically set the working directory to the folder which contains the 'BCS70 UKDS.Rproj' file, so you won't need to change any file paths.
-3. Run the code. You will need the 'tidyverse' and 'labelled' packages installed. If you do not have these installed, uncomment the first line and run it.
+## Scripts
 
-After the code is finished, you will have a set of new folders. The name of the folders refers to the sweep the data were collected. 'xwave' refers to the cross-wave files (e.g., bcs70_response_1970-2016.dta and bcs70_activity_histories_eul.dta). 'Zipped' contains the zipped folders. 'UKDS' contains the unzipped UKDS files (including user guides and other documentation).
+The code is split into three scripts:
 
-This code was created using UKDS files downloaded on 26/05/2023. It works for UKDS assets 2666, 2690, 2699, 3535, 3723, 3833, 4715, 5225, 5558, 5585, 5641, 6095, 6557, 6941, 6943, 7064, 7473, 8288, 8547, 8611, 8618. 
+1. `shuffle_data.R`
+- Unzips UKDS study archives in `Zipped/`
+- Creates sweep folders (`0y`, `5y`, ..., `xwave`)
+- Copies data files into sweep folders
+- Copies metadata into:
+	- `metadata/<study_number>/file_information/`
+	- `metadata/<study_number>/data_dictionaries/`
+	- `metadata/<study_number>/pdfs/`
 
-If you have any issues using this code, please contact me at [liam.wright@ucl.ac.uk](mailto:liam.wright@ucl.ac.uk)
+2. `parsing.R`
+- Parses metadata after shuffling:
+	- `file_information` RTF -> parsed `*_file_information_table.csv`
+	- `data_dictionaries` RTF -> parsed `*_variables.csv`
+- Encodes each variable's value-label pairs as JSON in `value_labels_json` inside `*_variables.csv`
+- Builds:
+	- `lookup.csv`
+	- `lookup.Rds`
+	- `master_file_info_lookup.csv` (root-level concatenated file-info lookup)
+- Removes intermediate `.rtf` and `.txt` files for parsed metadata folders
+
+3. `mkdirs_bcs70.R`
+- Orchestrator script that chains `shuffle_data.R` then `parsing.R`
+
+## Requirements
+
+- R (https://cran.r-project.org/)
+- Optional: RStudio (https://posit.co/download/rstudio-desktop/)
+- R packages:
+	- `tidyverse`
+	- `glue`
+	- `haven`
+	- `labelled`
+- macOS `textutil` is used to convert RTF metadata for parsing
+
+## How To Run
+
+From the `make-directories-bcs70` folder:
+
+```bash
+Rscript mkdirs_bcs70.R tab
+```
+
+or
+
+```bash
+Rscript mkdirs_bcs70.R dta
+```
+
+Notes:
+- Keep UKDS study downloads zipped and place them in `Zipped/`.
+- Use `tab` when your study data files are `.tab`.
+- Use `dta` when your study data files are `.dta`.
+
+## Key Outputs
+
+### Sweep data folders
+
+Each sweep folder contains flattened data files (for the chosen extension mode).
+
+### Metadata folders
+
+Per study, metadata is stored under:
+
+`<sweep>/metadata/<study_number>/`
+
+with subfolders:
+- `file_information/`
+- `data_dictionaries/`
+- `pdfs/`
+
+### Lookup files at project root
+
+- `lookup.csv`
+- `lookup.Rds`
+- `master_file_info_lookup.csv`
+
+`master_file_info_lookup.csv` is built by concatenating all parsed file-information tables, adding:
+- resolved `path`
+- `file_type`
+
+Rows are removed from the master table if no real file match exists.
+
+## Coverage
+
+This script set is configured for UKDS assets:
+
+2666, 2690, 2699, 3535, 3723, 3833, 4715, 5225, 5558, 5585, 5641, 6095, 6557, 6941, 6943, 7064, 7473, 8288, 8547, 8611, 8618, 9347.
