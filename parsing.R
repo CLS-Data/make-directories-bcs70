@@ -50,34 +50,77 @@ convert_rtf_to_txt <- function(rtf_file){
   write_lines(txt_lines, txt_file)
 }
 
-parse_file_information_txt <- function(txt_file){
-  lines <- read_lines(txt_file)
-  lines <- str_trim(lines)
-  lines <- lines[lines != ""]
+convert_rtf_to_html <- function(rtf_file){
+  html_file <- str_replace(rtf_file, "(?i)\\.rtf$", ".html")
 
-  if(length(lines) >= 2 &&
-     str_to_lower(lines[1]) == "file name" &&
-     str_to_lower(lines[2]) == "description of file"){
-    lines <- lines[-c(1, 2)]
+  if(!nzchar(Sys.which("textutil"))){
+    stop("textutil was not found. RTF-to-HTML conversion requires macOS textutil.")
   }
 
-  if(length(lines) < 2){
-    warning(glue("No table rows found in {txt_file}"))
+  html_lines <- system2("textutil", c("-convert", "html", "-stdout", rtf_file), stdout = TRUE)
+  write_lines(html_lines, html_file)
+  html_file
+}
+
+# The file-information RTFs are real tables, so they are read as tables.
+#
+# The previous version converted them to plain text and paired the resulting
+# lines off two at a time - file name, description, file name, description.
+# That assumes every cell occupies exactly one line, and a wrapped description
+# breaks it silently: from that row on, names and descriptions are swapped.
+# In study 8547 the description of `bcs_age46_main` wraps, and the six data
+# files listed after it - medication, nutrients, persongrid, qualifications,
+# relationships, unfolding - all landed in the description column, were never
+# looked for on disk, and so never reached master_file_info_lookup.csv. The
+# names that took their place ("Nutrient Data File", ...) matched nothing and
+# were dropped. Nothing warned, because the line count stayed even.
+#
+# Converting to HTML keeps the cell boundaries, so a wrapped description stays
+# one cell and no assumption about line counts is needed.
+parse_file_information_html <- function(html_file){
+  tables <- rvest::read_html(html_file) %>% rvest::html_elements("table")
+
+  if(length(tables) == 0){
+    warning(glue("No table found in {html_file}"))
     return(invisible(NULL))
   }
 
-  if(length(lines) %% 2 == 1){
-    warning(glue("Odd number of non-empty lines in {txt_file}; dropping last line."))
-    lines <- lines[-length(lines)]
+  clean_cell <- function(x) str_squish(str_replace_all(x, " ", " "))
+
+  out <- tables %>%
+    map(~ rvest::html_table(.x, header = FALSE, trim = TRUE)) %>%
+    keep(~ ncol(.x) >= 2) %>%
+    map(~ .x %>%
+          select(file_name = 1, description = 2) %>%
+          mutate(across(everything(), as.character))) %>%
+    bind_rows() %>%
+    mutate(across(everything(), clean_cell)) %>%
+    filter(
+      file_name != "",
+      !(str_to_lower(file_name) == "file name" &
+          str_to_lower(description) == "description of file")
+    )
+
+  if(nrow(out) == 0){
+    warning(glue("No table rows found in {html_file}"))
+    return(invisible(NULL))
   }
 
-  out <- tibble(
-    file_name = lines[seq(1, length(lines), by = 2)],
-    description = lines[seq(2, length(lines), by = 2)]
-  )
+  # A real file name never contains whitespace. One that does means the table
+  # was not read as a table and every row after it is suspect. Stop, rather
+  # than write a CSV that looks plausible and quietly loses files.
+  suspect <- out %>% filter(str_detect(file_name, "\\s"))
+  if(nrow(suspect) > 0){
+    stop(glue(
+      "{html_file}: {nrow(suspect)} file name(s) contain whitespace, so the ",
+      "table was not parsed as a table: ",
+      "{paste(head(suspect$file_name, 3), collapse = ' | ')}"
+    ))
+  }
 
-  out_file <- str_replace(txt_file, "(?i)\\.txt$", "_table.csv")
+  out_file <- str_replace(html_file, "(?i)\\.html$", "_table.csv")
   write_csv(out, out_file)
+  invisible(out)
 }
 
 parse_data_dictionary_txt <- function(txt_file){
@@ -266,10 +309,13 @@ build_master_file_info_lookup <- function(output_file = "master_file_info_lookup
 }
 
 cleanup_metadata_text_files <- function(rtf_path){
-  txt_path <- str_replace(rtf_path, "(?i)\\.rtf$", ".txt")
-
-  if(file.exists(txt_path)){
-    file.remove(txt_path)
+  # .html as well as .txt now: file_information is converted to HTML, and an
+  # orphaned intermediate would be picked up by a later list.files() sweep.
+  for(ext in c(".txt", ".html")){
+    intermediate <- str_replace(rtf_path, "(?i)\\.rtf$", ext)
+    if(file.exists(intermediate)){
+      file.remove(intermediate)
+    }
   }
 
   if(file.exists(rtf_path)){
@@ -324,16 +370,18 @@ run_parsing <- function(file_ext = "tab"){
       )
     )
 
-  rtf_files %>%
-    filter(metadata_type %in% c("file_information", "data_dictionaries")) %>%
-    pull(new_path) %>%
-    walk(convert_rtf_to_txt)
-
+  # file_information is a table, so it goes through HTML where the cell
+  # boundaries survive. data_dictionaries is a line-oriented block format
+  # ("Pos. = 1 Variable = ..."), which plain text reads correctly.
   rtf_files %>%
     filter(metadata_type == "file_information") %>%
-    mutate(txt_path = str_replace(new_path, "(?i)\\.rtf$", ".txt")) %>%
-    pull(txt_path) %>%
-    walk(parse_file_information_txt)
+    pull(new_path) %>%
+    walk(~ parse_file_information_html(convert_rtf_to_html(.x)))
+
+  rtf_files %>%
+    filter(metadata_type == "data_dictionaries") %>%
+    pull(new_path) %>%
+    walk(convert_rtf_to_txt)
 
   rtf_files %>%
     filter(metadata_type == "data_dictionaries") %>%
